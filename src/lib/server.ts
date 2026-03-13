@@ -73,6 +73,7 @@ export class Client {
   public additionalUserAgentComponents?: Record<string, string>;
 
   private instanceHandlers: Record<Instance, MessageHandler>;
+  private maxPayload: number;
 
   constructor(
     private socket: WebSocket,
@@ -80,7 +81,9 @@ export class Client {
     private driver: Driver,
     private logger: Logger,
     private remoteController: ZwavejsServerRemoteController,
+    maxPayload: number = 100 * 1024 * 1024,
   ) {
+    this.maxPayload = maxPayload;
     socket.on("pong", () => {
       this._outstandingPing = false;
     });
@@ -300,31 +303,44 @@ export class Client {
     }
   }
 
-  sendEvent(
-    event: OutgoingMessages.OutgoingEvent,
-    options?: {
-      minSchemaVersion?: number;
-      maxSchemaVersion?: number;
-    },
-  ) {
-    if (this.schemaVersion < (options?.minSchemaVersion ?? 0)) return;
-    if (this.schemaVersion > (options?.maxSchemaVersion ?? Infinity)) return;
+  sendEvent(event: OutgoingMessages.OutgoingEvent) {
     this.sendData({ type: "event", event });
   }
 
-  trySendEvent(
-    event: OutgoingMessages.OutgoingEvent,
-    options?: {
-      minSchemaVersion?: number;
-      maxSchemaVersion?: number;
-    },
-  ) {
-    if (!this.isConnected || !this.receiveEvents) return;
-    this.sendEvent(event, options);
+  sendData(data: OutgoingMessages.OutgoingMessage, compress = false) {
+    const jsonString = JSON.stringify(data, stringifyReplacer);
+    const frameSize = Buffer.byteLength(jsonString, "utf-8");
+
+    // Use a very conservative 8KB limit per frame for embedded client compatibility
+    const maxFrameSize = 8 * 1024; // 8KB
+
+    if (frameSize > maxFrameSize) {
+      // Split large messages into chunks
+      this.sendChunkedData(jsonString, compress);
+    } else {
+      this.socket.send(jsonString, { compress });
+    }
   }
 
-  sendData(data: OutgoingMessages.OutgoingMessage, compress = false) {
-    this.socket.send(JSON.stringify(data, stringifyReplacer), { compress });
+  private sendChunkedData(jsonString: string, compress = false) {
+    const buffer = Buffer.from(jsonString, "utf-8");
+    const chunkSize = 6 * 1024; // 6KB chunks for safety margin
+    const totalChunks = Math.ceil(buffer.length / chunkSize);
+
+    this.logger.debug(
+      `Splitting large message (${buffer.length} bytes) into ${totalChunks} chunks of ${chunkSize} bytes each`,
+    );
+
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * chunkSize;
+      const end = Math.min(start + chunkSize, buffer.length);
+      const chunk = buffer.slice(start, end).toString("utf-8");
+
+      this.socket.send(chunk, { compress });
+      this.logger.debug(
+        `Sent chunk ${i + 1}/${totalChunks} (${chunk.length} bytes)`,
+      );
+    }
   }
 
   checkAlive() {
@@ -349,13 +365,16 @@ export class ClientsController extends EventEmitter {
   private loggingEventForwarder?: LoggingEventForwarder;
   public grantSecurityClassesPromise?: DeferredPromise<InclusionGrant | false>;
   public validateDSKAndEnterPinPromise?: DeferredPromise<string | false>;
+  private maxPayload: number;
 
   constructor(
     public driver: Driver,
     private logger: Logger,
     private remoteController: ZwavejsServerRemoteController,
+    maxPayload: number = 60 * 1024 * 1024,
   ) {
     super();
+    this.maxPayload = maxPayload;
   }
 
   addSocket(socket: WebSocket) {
@@ -366,6 +385,7 @@ export class ClientsController extends EventEmitter {
       this.driver,
       this.logger,
       this.remoteController,
+      this.maxPayload,
     );
     socket.on("error", (error) => {
       this.logger.error("Client socket error", error);
@@ -444,6 +464,16 @@ export class ClientsController extends EventEmitter {
     this.cleanupLoggingEventForwarder();
   }
 
+  disconnect() {
+    if (this.pingInterval !== undefined) {
+      clearInterval(this.pingInterval);
+    }
+    this.pingInterval = undefined;
+    this.clients.forEach((client) => client.disconnect());
+    this.clients = [];
+    this.cleanupLoggingEventForwarder();
+  }
+
   public sendEventToListeningClients(
     event:
       | OutgoingMessages.OutgoingEvent
@@ -460,19 +490,10 @@ export class ClientsController extends EventEmitter {
         client.schemaVersion >= (options?.minSchemaVersion ?? 0) &&
         client.schemaVersion <= (options?.maxSchemaVersion ?? Infinity)
       ) {
-        client.sendEvent(typeof event === "function" ? event(client) : event);
+        const ev = typeof event === "function" ? event(client) : event;
+        client.sendEvent(ev);
       }
     }
-  }
-
-  disconnect() {
-    if (this.pingInterval !== undefined) {
-      clearInterval(this.pingInterval);
-    }
-    this.pingInterval = undefined;
-    this.clients.forEach((client) => client.disconnect());
-    this.clients = [];
-    this.cleanupLoggingEventForwarder();
   }
 }
 
@@ -481,6 +502,7 @@ interface ZwavejsServerOptions {
   host?: string;
   logger?: Logger;
   enableDNSServiceDiscovery?: boolean;
+  maxPayload?: number; // Maximum WebSocket frame size in bytes (default: 60KB)
 }
 
 export interface Logger {
@@ -536,12 +558,15 @@ export class ZwavejsServer extends EventEmitter {
     this.wsServer = new WebSocketServer({
       server: this.server,
       perMessageDeflate: true,
+      maxPayload: this.options.maxPayload ?? 60 * 1024, // Default 60KB
     });
 
+    const maxPayload = this.options.maxPayload ?? 60 * 1024; // Default 60KB
     this.sockets = new ClientsController(
       this.driver,
       this.logger,
       this.remoteController,
+      maxPayload,
     );
     if (shouldSetInclusionUserCallbacks) {
       this.setInclusionUserCallbacks();
