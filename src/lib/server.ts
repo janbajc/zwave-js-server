@@ -315,20 +315,20 @@ export class Client {
     const maxFrameSize = 8 * 1024; // 8KB
 
     if (frameSize > maxFrameSize) {
-      // Split large messages into chunks
-      this.sendChunkedData(jsonString, compress);
+      // Split large messages into WebSocket continuation frames (RFC 6455)
+      this.sendFragmentedData(jsonString, compress);
     } else {
       this.socket.send(jsonString, { compress });
     }
   }
 
-  private sendChunkedData(jsonString: string, compress = false) {
+  private sendFragmentedData(jsonString: string, compress = false) {
     const buffer = Buffer.from(jsonString, "utf-8");
     const chunkSize = 6 * 1024; // 6KB chunks for safety margin
     const totalChunks = Math.ceil(buffer.length / chunkSize);
 
     this.logger.debug(
-      `Splitting large message (${buffer.length} bytes) into ${totalChunks} chunks of ${chunkSize} bytes each`,
+      `Splitting large message (${buffer.length} bytes) into ${totalChunks} WebSocket continuation frames of ${chunkSize} bytes each`,
     );
 
     for (let i = 0; i < totalChunks; i++) {
@@ -336,9 +336,14 @@ export class Client {
       const end = Math.min(start + chunkSize, buffer.length);
       const chunk = buffer.slice(start, end).toString("utf-8");
 
-      this.socket.send(chunk, { compress });
+      // RFC 6455: Use fin=false for all frames except the last one
+      // First frame has opcode 0x1 (text), continuation frames have opcode 0x0 (cont)
+      // The ws library handles opcode automatically based on fin flag
+      const isLastFrame = i === totalChunks - 1;
+      this.socket.send(chunk, { compress, fin: isLastFrame });
+
       this.logger.debug(
-        `Sent chunk ${i + 1}/${totalChunks} (${chunk.length} bytes)`,
+        `Sent ${isLastFrame ? "final" : "continuation"} frame ${i + 1}/${totalChunks} (${chunk.length} bytes)`,
       );
     }
   }

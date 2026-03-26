@@ -361,13 +361,19 @@ export class EventForwarder {
   setupNode(node: ZWaveNode) {
     // Bind to all node events
     // https://github.com/zwave-js/node-zwave-js/blob/master/packages/zwave-js/src/lib/node/Types.ts#L84-L103
-    const notifyNode = (node: ZWaveNode, event: string, extra = {}) =>
-      this.clientsController.sendEventToListeningClients({
+    const notifyNode = (node: ZWaveNode, event: string, extra = {}) => {
+      const eventData: any = {
         source: "node",
         event,
         nodeId: node.nodeId,
         ...extra,
-      });
+      };
+      // Include RSSI if available
+      if (node.statistics?.rssi !== undefined) {
+        eventData.rssi = node.statistics.rssi;
+      }
+      this.clientsController.sendEventToListeningClients(eventData);
+    };
 
     node.on("ready", (changedNode: ZWaveNode) => {
       this.clientsController.sendEventToListeningClients(
