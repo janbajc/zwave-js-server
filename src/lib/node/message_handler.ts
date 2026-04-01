@@ -147,7 +147,7 @@ export class NodeMessageHandler implements MessageHandler {
           message.powerlevel,
           message.testFrameCount,
           (acknowledged: number, total: number) => {
-            this.client.trySendEvent({
+            this.client.sendEvent({
               source: "node",
               event: "test powerlevel progress",
               nodeId: message.nodeId,
@@ -186,7 +186,7 @@ export class NodeMessageHandler implements MessageHandler {
                     totalRounds,
                     lastRating,
                   };
-            this.client.trySendEvent(event);
+            this.client.sendEvent(event);
           },
         );
         return { summary };
@@ -220,7 +220,7 @@ export class NodeMessageHandler implements MessageHandler {
                     totalRounds,
                     lastRating,
                   };
-            this.client.trySendEvent(event);
+            this.client.sendEvent(event);
           },
         );
         return { summary };
@@ -343,15 +343,12 @@ export class NodeMessageHandler implements MessageHandler {
           interval: message.interval,
           rounds: message.rounds,
           onProgress: (progress) => {
-            this.client.trySendEvent(
-              {
-                source: "node",
-                event: "check link reliability progress",
-                nodeId: message.nodeId,
-                progress,
-              },
-              { minSchemaVersion: 47 },
-            );
+            this.client.sendEvent({
+              source: "node",
+              event: "check link reliability progress",
+              nodeId: message.nodeId,
+              progress,
+            });
           },
         });
         return { result };
